@@ -626,6 +626,59 @@ def _elegir_armado_regalo(promo, regalo):
     return candidatas[0]
 
 
+def _armado_con_regalo_por_defecto(a):
+    """
+    Arma la promo con el regalo elegido en la ficha (a["regalo"]) o, si no hay,
+    con el primero de REGALO_DEFECTO (61592) y REGALO_PRINCIPAL (Te Chino) que
+    tenga stock y sea del mismo proveedor que el resto. Si ninguno sirve, queda
+    el ultimo (y la ficha ofrece otros).
+    """
+    if a.get("regalo"):
+        return _elegir_armado_regalo(a["promo"], a["regalo"])
+    res = None
+    for regalo in (promos.REGALO_DEFECTO, promos.REGALO_PRINCIPAL):
+        res = _elegir_armado_regalo(a["promo"], regalo)
+        clave, items, r = res
+        regalos = [x for x in items if promos.es_regalo(x, clave)]
+        if not regalos or (_con_stock(r, regalos) and len(r["proveedores"]) <= 1):
+            return res
+    return res
+
+
+def _regalo_al_costo(items, info, clave):
+    """
+    El regalo que en Dropi ES un regalo (61592 "PRODUCTO GRATIS") se sube a su
+    costo de proveedor ($0.10) y lo que valia pasa a los productos que se
+    cobran, sin cambiar el total (27.99 / 37.99 / 38). Va primero al producto de
+    1 unidad (cuadra exacto); si todos son de varias unidades, los centavos que
+    no se pueden repartir se quedan en el regalo (queda en $0.10-$0.11).
+    """
+    items = [dict(x) for x in items]
+    regalos = [x for x in items if promos.es_regalo_explicito(x)]
+    pagados = [x for x in items if not promos.es_regalo(x, clave)]
+    if not regalos or not pagados:
+        return items
+    costo = lambda x: float((info.get(x["id"]) or {}).get("costo") or 0)
+    total = round(sum(x["price"] * x["quantity"] for x in items), 2)
+    sobra = 0.0
+    for g in regalos:
+        nuevo = max(costo(g), 0.01)
+        sobra = round(sobra + (g["price"] - nuevo) * g["quantity"], 2)
+        g["price"] = nuevo
+    if sobra <= 0:
+        return items
+    uno = sorted((x for x in pagados if x["quantity"] == 1), key=lambda x: -x["price"])
+    if uno:
+        uno[0]["price"] = round(uno[0]["price"] + sobra, 2)
+    else:
+        x = max(pagados, key=lambda x: x["price"] * x["quantity"])
+        x["price"] = round(x["price"] + int(sobra * 100 / x["quantity"]) / 100, 2)
+    # Centavos que no se pudieron repartir: al regalo (siempre >= su costo).
+    dif = round(total - sum(x["price"] * x["quantity"] for x in items), 2)
+    regalos[0]["price"] = round(regalos[0]["price"] + dif / regalos[0]["quantity"], 2)
+    return items
+
+
 def _respetar_costos(items, info):
     """
     Dropi rechaza un producto con precio menor a su costo de proveedor (ej. Te
@@ -672,12 +725,13 @@ def _armar_productos(a):
              regalo_sin_stock="")
     if not a["promo"]:
         return
-    regalo = a.get("regalo") or promos.REGALO_PRINCIPAL
+    regalo = a.get("regalo") or promos.REGALO_DEFECTO
     try:
-        clave, items, r = _elegir_armado_regalo(a["promo"], regalo)
+        clave, items, r = _armado_con_regalo_por_defecto(a)
         # 2 Mega Red a $37.99: se cobra lo que se le dijo al cliente.
         items = promos.ajustar_al_valor(items, clave, a["campos"].get(chateapro.CAMPO_VALOR))
         items = _respetar_costos(items, r["info"])
+        items = _regalo_al_costo(items, r["info"], clave)
         a["promo"], a["items"], a["stock"] = clave, items, r["lineas"]
         a["faltan_stock"] = list(r["faltantes"])
         regalos = [x for x in items if promos.es_regalo(x, clave)]

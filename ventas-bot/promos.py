@@ -10,7 +10,8 @@ Aprendido de los pedidos reales (13-16/11/2026) cruzados con el CRM:
     o $38 (se cobra ese valor) | mas frascos: 3 $52 | 4 $65 | 5 $80 | 6 $97 |
     7+ $15 c/u. Cualquier otra cosa del CRM -> 1 frasco $27.99.
   * Drenaje: 2 frascos = $27.99 | 4 frascos = $37.99 + regalo (se sube $38).
-  * El REGALO SORPRESA se sube como Te Chino x30 (115343, REGALO_PRINCIPAL).
+  * El REGALO SORPRESA se sube como PRODUCTO GRATIS (61592, REGALO_DEFECTO);
+    si no tiene stock, como Te Chino x30 (115343, REGALO_PRINCIPAL).
   * El producto que se sube a Dropi NO siempre es el del CRM:
       - Mega Red 1 frasco  -> Mega Red 3 (14235); sin stock 148700 o 19257
       - Mega Red 2 frascos -> 2x MEGA RED PRIV (148700) $15 + regalo $8 ($7.99)
@@ -44,7 +45,8 @@ BUSQUEDA_STOCK = {
     148700: "MEGA RED PRIV",
     19257: ("MEGA RED", 15819),  # alternativa de Mega Red 1 frasco
     186883: ("PROMOCION DRENAJE", 15819),
-    115343: ("CHINO", 15819),  # TE CHINO X30, regalo principal
+    61592: "PRODUCTO GRATIS",  # regalo por defecto
+    115343: ("CHINO", 15819),  # TE CHINO X30, regalo de respaldo
     86248: "ACEITE BATANA OIL",
     111484: "TURKESTERONE",
     204734: "AURELYS 35ML",
@@ -63,15 +65,20 @@ BUSQUEDA_STOCK = {
 }
 
 # Regalo sorpresa que se sube en toda promo que lleve regalo (ver es_regalo):
-# Te Chino x30, proveedor 15819. Si no hay stock, la ficha ofrece otros.
+# primero REGALO_DEFECTO ("PRODUCTO GRATIS" 61592); si no tiene stock (o es de
+# otro proveedor), REGALO_PRINCIPAL (Te Chino x30, proveedor 15819); si tampoco,
+# la ficha ofrece los mas economicos del proveedor.
+REGALO_DEFECTO = {"id": int(os.environ.get("REGALO_DEFECTO_ID", "61592")),
+                  "nombre": os.environ.get("REGALO_DEFECTO_NOMBRE", "PRODUCTO GRATIS")}
 REGALO_PRINCIPAL = {"id": int(os.environ.get("REGALO_PRINCIPAL_ID", "115343")),
                     "nombre": os.environ.get("REGALO_PRINCIPAL_NOMBRE", "TÉ CHINO X30")}
-# Productos que en Dropi SON un regalo ("PRODUCTO GRATIS" 61592, agotado):
-# siempre se cambian por REGALO_PRINCIPAL, venga de donde venga el armado
-# (historial aprendido incluido) y sin importar la cantidad.
+# Productos que en Dropi SON un regalo ("PRODUCTO GRATIS" 61592): siempre
+# cuentan como regalo, venga de donde venga el armado (historial aprendido
+# incluido) y sin importar la cantidad.
 REGALOS_EXPLICITOS = {61592}
 # Productos que, dentro de una promo con regalo, son el regalo (no se pagan).
-REGALOS_CONOCIDOS = {BATANA["id"], TURKESTERONE["id"], 175317, REGALO_PRINCIPAL["id"]}  # + Candela
+REGALOS_CONOCIDOS = {BATANA["id"], TURKESTERONE["id"], 175317, REGALO_PRINCIPAL["id"],
+                     REGALO_DEFECTO["id"]}  # + Candela
 
 EMBUDOS = {
     "megared": {
@@ -83,16 +90,17 @@ EMBUDOS = {
             1: {"id": 14235, "nombre": "Mega Red 3", "frascos_por_unidad": 1},
             "defecto": {"id": 148700, "nombre": "Mega Red Priv", "frascos_por_unidad": 1},
         },
-        # Promos: 1 frasco $27.99 | 2 frascos + regalo $37.99 ($38). Si el
+        # Promos: 1 frasco $27.99 | 2 frascos + regalo $38 (se anuncia $37.99). Si el
         # cliente quiere mas: 3 $52 | 4 $65 | 5 $80 | 6 $97 | 7+ = $15 c/u.
         # 1 y 2 frascos: productos en EMBUDOS["megared"]["alternativas"];
         # 3+ : MEGA RED PRIV (148700) x frascos + regalo.
         "precios": {1: 27.99, 2: 38.00, 3: 52.00, 4: 65.00, 5: 80.00, 6: 97.00},
         "precio_frasco_desde_7": 15.00,
         "regalo_desde": 2,
-        # $37.99 (lo que anuncia el embudo) tambien es la promo de 2 + regalo;
-        # se cobra lo que le dijeron al cliente (ver ajustar_al_valor).
+        # $37.99 (lo que anuncia el embudo) tambien es la promo de 2 + regalo,
+        # pero en Dropi se sube cerrado en $38 (no se cobra el $37.99).
         "precios_aceptados": {2: (37.99,)},
+        "cobrar_aceptado": False,
         # Cualquier otra cosa del CRM (otro valor, otra cantidad) -> 1 frasco.
         "si_no_cuadra": 1,
         # No usa historial ni reglas de Chatea Pro: solo estas 2 promos.
@@ -578,6 +586,8 @@ def ajustar_al_valor(items, clave, valor):
     if not items or es_auto(clave) or es_hist(clave):
         return items
     emb, frascos, _ = _partes(clave)
+    if not EMBUDOS.get(emb, {}).get("cobrar_aceptado", True):
+        return items  # se sube el precio cerrado de la promo (2 Mega Red = $38)
     if not _precio_aceptado(emb, frascos, valor):
         return items
     regalos = [x for x in items if es_regalo(x, clave)]
@@ -904,9 +914,10 @@ def detectar_promo_venta(campos, texto_chat=""):
 # ----------------------------------------------------------- regalo --
 #
 # El regalo sorpresa de cualquier armado (codigo, regla o historial) se sube
-# como REGALO_PRINCIPAL (Te Chino x30, proveedor 15819), al mismo precio y
-# cantidad que traia el armado: asi el total no cambia y el pedido queda de un
-# solo proveedor. Si no hay stock, la ficha ofrece los 3 productos mas
+# como REGALO_DEFECTO (61592) o, si no tiene stock, REGALO_PRINCIPAL (Te Chino
+# x30, proveedor 15819), al mismo precio y cantidad que traia el armado: asi el
+# total no cambia y el pedido queda de un solo proveedor. Si ninguno tiene
+# stock, la ficha ofrece los 3 productos mas
 # economicos del proveedor (dropi_pedido.regalos_baratos) para elegir.
 
 
